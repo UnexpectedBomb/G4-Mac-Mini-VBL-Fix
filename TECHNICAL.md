@@ -36,9 +36,26 @@ takes the disable, and the scaler never had to be involved.
 
 A confirmed diagnostic fingerprint: on a frozen boot, a self-installed **slot-VBL task counts
 0** while a GPU-independent **Time Manager task keeps counting** (the system is alive, VBL is
-not), and **`cscGetInterrupt` reports the interrupt "enabled" (`csMode=0`) while VBL is
-actually dead**. The driver's software bookkeeping and the real hardware state have diverged:
-the fingerprint of "disabled and never properly re-enabled."
+not).
+
+> **Corrected November 2026.** This paragraph previously stated that **`cscGetInterrupt`
+> reports the interrupt "enabled" (`csMode=0`) while VBL is dead**, and concluded from it that
+> the driver's bookkeeping and the hardware state had diverged. That reading carries no
+> information, so the conclusion has been withdrawn, here and in
+> [the hypothesis below](#why-this-driver-and-not-apples-hypothesis), which cited it as support.
+>
+> `RockHopper2` answers `cscGetInterrupt` (Status csCode 7, `func@0x28b8`) by storing a 0 or a 1
+> as one 16-bit value (`sth`) across the two-byte `VDFlagRecord`. `csMode` is the first of those
+> two bytes, so it is 0 whichever answer the driver gives; the answer itself lands in the
+> `filler` byte after it. The tester build shows only `csMode` (the "cscGetInterrupt csMode" line
+> in its window, `getInt=` in its log), so its 0 said nothing about the interrupt. This is not
+> peculiar to `RockHopper2`: every ATI display driver we have read answers the same way
+> (`ATY,Pheonix`, `ATY,Piton`, `ATY,Bee`, `ATY,Moonraker` and a later build of `RockHopper2`, as
+> shipped in Mac OS X 10.4.11).
+>
+> None of this affects the fix. `cscSetInterrupt` is a separate call, and that it revives a
+> frozen boot is measured with the slot-VBL counter (vbl=0 to vbl=119, see
+> [the fix](#the-fix-app)), not inferred from `cscGetInterrupt`.
 
 ## Which layer
 
@@ -71,8 +88,8 @@ Disassembling `RockHopper2` (carved from the ROM, with a validated PEF relocatio
   CRTC, PLL, and scaler. That reprogram is what **stops the hardware vblank interrupt**, and the
   switch **never re-arms it**.
 - The **only re-arm in the whole driver** is **`cscSetInterrupt`** (Control csCode 7,
-  `func@0x3b50`): with `csMode=0` it sets the driver's enabled flag and writes the hardware
-  interrupt-enable.
+  `func@0x3b50`): with `csMode=0` and `filler=0` it sets the driver's enabled flag and writes the
+  hardware interrupt-enable.
 
 So after any mode set the hardware VBL source is off until a `cscSetInterrupt(enable)` arrives.
 In steady state that always shows up and sticks; during boot or restart init it intermittently
@@ -97,10 +114,6 @@ between `cscSwitchMode`'s unconditional disable and a single enable reachable on
 and `cscSetInterrupt` paths is precisely the shape of defect that such a retrofit would produce,
 and precisely what a driver written natively for OS 9 would be unlikely to carry.
 
-It also fits the divergence fingerprint. `cscGetInterrupt` reporting the interrupt enabled while
-the hardware source is off is what you would expect when the driver's bookkeeping follows one
-operating system's assumptions while the hardware is being driven under another's.
-
 This has not been tested. Confirming it would mean auditing the enable and disable lifecycle
 against Apple's own OS 9 Radeon drivers, which is outside the scope of this project.
 
@@ -111,6 +124,11 @@ enable path and re-arms the hardware VBL. On hardware this took a starved boot f
 vbl=119**, and it is a harmless no-op on a healthy boot (re-enabling an already-enabled
 interrupt). `VBL Fix` simply issues this at every startup from Startup Items. See
 [README.md](README.md).
+
+If you issue this call from your own code, zero the whole `VDFlagRecord`. `RockHopper2` reads
+`csMode` and the `filler` byte after it as one 16-bit number (an `lha` at `0x3b78`), so
+`csMode=0` enables only when `filler` is 0 as well; with any other `filler` the same call turns
+the interrupt off. Both apps and the ROM patch zero it.
 
 Why that placement is the *complete* fix is a timing argument, covered in
 [the freeze window](#the-freeze-window-why-the-app-is-complete) below: Startup Items run at the end
